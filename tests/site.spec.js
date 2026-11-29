@@ -185,6 +185,24 @@ test("duplicate studies use the most recently updated details for home and searc
   await expect(trials).toHaveCount(0);
 });
 
+test("unknown new-study totals keep saved studies without displaying stale counts", async ({ page }) => {
+  const byType = { ...FIXTURE.byType, lung: { ...FIXTURE.byType.lung, trialTotals: { new: null, recruiting: 1873, ongoing: 655 } } };
+  await page.route("**/data/updates.json", (route) => route.fulfill({ json: {
+    ...FIXTURE, byType, trialTotals: { new: null, recruiting: 12873, ongoing: 4512 },
+  } }));
+  await page.goto("/");
+  const home = page.locator("#trials");
+  await expect(home.locator(".trial-total")).toHaveText([/^12,873\s*Recruiting now/, /^4,512\s*Ongoing studies/]);
+  await expect(home.locator(".items li")).toHaveCount(2);
+  await page.goto("/type/lung/");
+  const fresh = page.locator("#trials-new");
+  await expect(fresh.locator("h3 .count")).toHaveCount(0);
+  await expect(fresh.locator(".items li")).toHaveCount(2);
+  await expect(fresh.getByRole("link", { name: "Search ClinicalTrials.gov" })).toHaveAttribute("href",
+    "https://clinicaltrials.gov/search?cond=lung%20cancer&aggFilters=status:not%20rec%20enr,studyType:int&firstPost=2026-09-12_");
+  await expect(page.locator("#trials-recruiting h3 .count")).toContainText("1,873");
+});
+
 test("trials still show with data saved before studies were grouped", async ({ page }) => {
   const old = { generatedAt: FIXTURE.generatedAt, byType: { lung: { trials: [{ title: "An Older Recruiting Study", url: "https://clinicaltrials.gov/study/NCT00000009",
     nctId: "NCT00000009", status: "Recruiting", phase: "Phase 2", updated: "2026-10-01" }] } }, news: [] };

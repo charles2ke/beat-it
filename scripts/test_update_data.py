@@ -341,6 +341,7 @@ class BuildTests(unittest.TestCase):
         previous = {"byType": {"breast": {"research": [{"title": "old"}], "trials": [],
                                           "newTrials": [fresh, stale], "ongoingTrials": [{"title": "ongoing"}],
                                           "trialTotals": {"new": 2, "recruiting": 50, "ongoing": 20}}},
+                    "newTrialsSince": "2026-09-07",
                     "trialTotals": {"new": 900, "recruiting": 9000, "ongoing": 5000},
                     "news": [{"title": "old news"}], "sources": {"news": ["X"]}}
         boom = mock.Mock(side_effect=RuntimeError("offline"))
@@ -352,11 +353,12 @@ class BuildTests(unittest.TestCase):
             data, errors = ud.build(CANCERS, previous, NOW)
         breast = data["byType"]["breast"]
         self.assertEqual(breast["research"], [{"title": "old"}])
-        # Each group of trials keeps its studies and total from the last run, new studies only while still new.
+        # New studies are retained only while still new; their previous total describes the old cutoff.
         self.assertEqual((breast["newTrials"], breast["ongoingTrials"]), ([fresh], [{"title": "ongoing"}]))
-        self.assertEqual(breast["trialTotals"], {"new": 2, "recruiting": 50, "ongoing": 20})
+        self.assertEqual(breast["trialTotals"], {"new": None, "recruiting": 50, "ongoing": 20})
         self.assertEqual(data["byType"]["lung"]["trialTotals"], {"new": None, "recruiting": None, "ongoing": None})
-        self.assertEqual(data["trialTotals"], previous["trialTotals"])
+        self.assertEqual(data["trialTotals"], {"new": None, "recruiting": 9000, "ongoing": 5000})
+        self.assertEqual(data["newTrialsSince"], "2026-09-14")
         self.assertEqual(data["news"], [{"title": "old news"}])
         self.assertIn("ongoingTrials/breast: offline", errors)
         self.assertIn("trialTotals/new: offline", errors)

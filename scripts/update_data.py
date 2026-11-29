@@ -652,7 +652,7 @@ def load_previous(path: Path) -> dict:
 
 def fetch_trial_groups(cid: str, query: str, prev: dict, today: dt.date,
                        errors: list[str]) -> tuple[dict, dict]:
-    """Each group of studies for one cancer type; a group that fails keeps its list and total from the last run."""
+    """Keep failed groups' studies and non-new totals from the last run."""
     lists, totals = {}, {}
     prev_totals = prev.get("trialTotals") or {}
     for group, (key, _, _) in TRIAL_GROUPS.items():
@@ -664,7 +664,7 @@ def fetch_trial_groups(cid: str, query: str, prev: dict, today: dt.date,
             if group == "new":  # without the studies that are no longer new
                 since = new_trials_since(today)
                 kept = [trial for trial in kept if trial.get("posted", "") >= since]
-            lists[key], totals[group] = kept, prev_totals.get(group)
+            lists[key], totals[group] = kept, None if group == "new" else prev_totals.get(group)
     return lists, totals
 
 
@@ -701,7 +701,7 @@ def build(cancers: list[dict], previous: dict, now: dt.datetime) -> tuple[dict, 
             trial_totals[group] = count_trials(ALL_CANCERS_QUERY, group, today)
         except Exception as err:
             errors.append(f"trialTotals/{group}: {err}")
-            trial_totals[group] = prev_totals.get(group)
+            trial_totals[group] = None if group == "new" else prev_totals.get(group)
 
     news, ok_sources, failed_sources = fetch_news(cancers, now, previous.get("news", []))
     errors.extend(f"news/{source}: feed failed" for source in failed_sources)
