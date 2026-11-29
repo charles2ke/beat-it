@@ -28,6 +28,7 @@
   --ok-soft: #d1fae5;
   --info: #1e40af;
   --info-soft: #dbeafe;
+  --warn: #8a5a00;
   --warn-bg: #fff8e6;
   --warn-border: #f2d38b;
   --mark: #ffe58a;
@@ -59,6 +60,7 @@
   --ok-soft: #0e3325;
   --info: #93c5fd;
   --info-soft: #172554;
+  --warn: #f5c15c;
   --warn-bg: #2a2111;
   --warn-border: #6b5418;
   --mark: #6b4f00;
@@ -85,6 +87,7 @@
     --ok-soft: #0e3325;
     --info: #93c5fd;
     --info-soft: #172554;
+    --warn: #f5c15c;
     --warn-bg: #2a2111;
     --warn-border: #6b5418;
     --mark: #6b4f00;
@@ -328,7 +331,7 @@ main { display: block; padding-bottom: 2rem; }
 .meta { color: var(--muted); font-size: .86rem; }
 .empty { color: var(--muted); font-style: italic; }
 .notice { background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: var(--radius-sm); padding: .85rem 1.1rem; }
-.grid > *, .two-col > *, .type-grid > *, .results > *, .approvals > *, .facts > *, .faq-grid > *, .sources > * { min-width: 0; }
+.grid > *, .two-col > *, .type-grid > *, .results > *, .approvals > *, .facts > *, .faq-grid > *, .sources > *, .trial-groups > *, .trial-totals > * { min-width: 0; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 1rem; }
 
 /* cancer type cards */
@@ -391,6 +394,8 @@ button.tag { font: inherit; font-size: .74rem; font-weight: 650; cursor: pointer
 .badge.new { background: var(--brand-grad); color: #fff; }
 .badge.phase { background: var(--info-soft); color: var(--info); }
 .badge.status { background: var(--ok-soft); color: var(--ok); margin: 0; } /* not the #status message's margin */
+.badge.status.soon { background: var(--warn-bg); color: var(--warn); }
+.badge.status.closed { background: var(--bg-soft); color: var(--text-2); }
 .badge.paper { background: color-mix(in srgb, var(--brand) 11%, var(--surface)); color: var(--brand-ink); }
 .feed-link {
   display: inline-flex; align-items: center; gap: .35rem; padding: .36rem .8rem; border-radius: 999px; white-space: nowrap;
@@ -551,6 +556,26 @@ table.meds .badge { margin-left: .4rem; vertical-align: .12em; }
 .items .trial-details { margin-top: .4rem; gap: .35rem; }
 .trial-details > span { display: inline-flex; align-items: center; gap: .3rem; padding: .12rem .6rem; border-radius: 999px; background: var(--bg-soft); color: var(--text-2); font-size: .8rem; }
 .trial-details .ico { width: 14px; height: 14px; }
+
+/* clinical trials */
+.trial-groups { display: grid; gap: 1rem; }
+.card > h3 .count { font-size: .78rem; font-weight: 700; color: var(--muted); background: var(--bg-soft); border-radius: 999px; padding: .12rem .6rem; }
+.card .trial-intro { margin: -.35rem 0 .9rem; max-width: 75ch; }
+.items .trial-tests { margin: .45rem 0 0; font-size: .9rem; color: var(--text-2); }
+.trial-tests b, .trial-facts b { font-weight: 650; color: var(--text); }
+.items .trial-facts { margin-top: .4rem; gap: .2rem 1.1rem; }
+details.trial-summary { margin-top: .4rem; }
+details.trial-summary summary { width: fit-content; cursor: pointer; color: var(--brand-ink); font-size: .86rem; font-weight: 650; }
+details.trial-summary p { margin: .35rem 0 0; max-width: 75ch; color: var(--text-2); font-size: .9rem; }
+.trial-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.trial-total {
+  display: flex; flex-direction: column; gap: .15rem; padding: 1rem 1.2rem; border-radius: var(--radius); text-decoration: none; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-1); transition: border-color .2s;
+}
+.trial-total:hover { border-color: var(--brand); }
+.trial-total b { font-size: clamp(1.5rem, 1.25rem + .9vw, 2rem); font-weight: 800; letter-spacing: -.04em; line-height: 1.1; }
+.trial-total span { display: inline-flex; align-items: center; gap: .35rem; color: var(--muted); font-size: .9rem; }
+.trial-total .ico { width: 14px; height: 14px; }
 .reviewed { margin-top: 2rem; font-size: .86rem; color: var(--muted); }
 
 /* search results */
@@ -651,7 +676,7 @@ table.meds .badge { margin-left: .4rem; vertical-align: .12em; }
     --bg: #fff; --bg-soft: #f2f2f2; --surface: #fff; --surface-2: #fff;
     --text: #111; --text-2: #333; --muted: #555; --border: #ccc; --border-strong: #bbb;
     --brand: #c2185b; --brand-ink: #9d1150; --ok: #047857; --ok-soft: #d1fae5; --info: #1e40af; --info-soft: #dbeafe;
-    --warn-bg: #fff8e6; --warn-border: #f2d38b; --mark: #ffe58a; --mark-text: inherit; --shadow-1: none; --shadow-2: none; --shadow-3: none;
+    --warn: #8a5a00; --warn-bg: #fff8e6; --warn-border: #f2d38b; --mark: #ffe58a; --mark-text: inherit; --shadow-1: none; --shadow-2: none; --shadow-3: none;
   }
   .topbar, .hero, .subnav, .to-top, .footer-grid, .actions, .filters, .news-tools, .more-row, .skip, .js-only, .feed-link { display: none !important; }
   body { background: #fff; color: #000; }

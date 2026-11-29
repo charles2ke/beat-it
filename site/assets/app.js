@@ -14,13 +14,13 @@
   })();
   const SITE_NAME = "Beat It";
   const HOME_TITLE = "Beat It – Cancer information, treatments & latest research";
-  const HOME_DESC = "Free, searchable guide to 22 cancer types: symptoms, screening, treatments, approved medicines, new FDA approvals, recruiting clinical trials and the latest research and news, refreshed weekly from trusted sources.";
+  const HOME_DESC = "Free, searchable guide to 22 cancer types: symptoms, screening, treatments, approved medicines, new FDA approvals, new and ongoing clinical trials and the latest research and news, refreshed weekly from trusted sources.";
   const NCI_DRUGS = "https://www.cancer.gov/about-cancer/treatment/drugs/cancer-type";
   const REPO = "https://github.com/charles2ke/beat-it";
 
   const state = {
     cancers: [], faq: [], facts: null, updates: { byType: {}, news: [] },
-    byId: {}, docs: [], vocab: new Map(), vocabKeys: [], approvals: [], ready: false, route: null, key: "",
+    byId: {}, docs: [], vocab: new Map(), vocabKeys: [], approvals: [], trials: [], ready: false, route: null, key: "",
   };
 
   // ---------------------------------------------------------------- icons
@@ -171,6 +171,57 @@
     return (words[0] || "?").slice(0, 2).replace(/^./, (c) => c.toUpperCase());
   }
 
+  // ---------------------------------------------------------------- clinical trial helpers
+  // Studies are saved in three groups per cancer type (TRIAL_GROUPS in scripts/update_data.py). `status` has the
+  // recruitment status keys that ClinicalTrials.gov's search page uses for the same group.
+  const TRIAL_GROUPS = [
+    { id: "new", key: "newTrials", label: "New studies", icon: "sparkles", status: "not rec enr", one: "new study", many: "new studies" },
+    { id: "recruiting", key: "trials", label: "Recruiting now", icon: "activity", status: "rec", one: "recruiting study", many: "recruiting studies" },
+    { id: "ongoing", key: "ongoingTrials", label: "Ongoing studies", icon: "calendar", status: "act", one: "ongoing study", many: "ongoing studies" },
+  ];
+  const ALL_CANCERS_QUERY = "cancer"; // the search behind the site-wide totals (ALL_CANCERS_QUERY in update_data.py)
+  const COMPLETION_HELP = "When the last participant is examined for the study's main question. Results usually follow later.";
+  // Indexed instead of the status itself so that a search for "recruiting" does not find "Active, not recruiting".
+  const STATUS_WORDS = { "Active, not recruiting": "active ongoing", "Not yet recruiting": "upcoming" };
+  const records = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : []);
+  const trialKey = (t) => t.nctId || t.url || t.title;
+  // Studies first posted on ClinicalTrials.gov on or after this date count as new.
+  function newSince() {
+    const s = String(state.updates.newTrialsSince || "");
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : "";
+  }
+  // ClinicalTrials.gov's own search for a group of interventional studies, e.g. those first posted since newSince().
+  function trialsGroupSearch(q, g) {
+    const since = g.id === "new" ? newSince() : "";
+    return "https://clinicaltrials.gov/search?cond=" + encodeURIComponent(q) + "&aggFilters=status:" + g.status.replace(/ /g, "%20") +
+      ",studyType:int" + (since ? "&firstPost=" + since + "_" : "");
+  }
+  function trialIntro(g) {
+    if (g.id === "new") {
+      return (newSince() ? "First posted on ClinicalTrials.gov since " + fmtDate(newSince()) : "Recently posted on ClinicalTrials.gov") +
+        ", open or about to open to participants.";
+    }
+    if (g.id === "recruiting") return "Recently updated studies looking for participants now.";
+    return "Enrollment has closed. Participants are being treated or followed up, and results usually come after the primary completion date.";
+  }
+  // Every saved study once, with the cancer types and groups it is listed under.
+  function collectTrials() {
+    const map = new Map();
+    for (const c of state.cancers) {
+      const u = state.updates.byType[c.id] || {};
+      for (const g of TRIAL_GROUPS) {
+        for (const t of records(u[g.key])) {
+          const k = trialKey(t);
+          if (!map.has(k)) map.set(k, { t, types: [], groups: new Set() });
+          const e = map.get(k);
+          if (!e.types.includes(c.id)) e.types.push(c.id);
+          e.groups.add(g.id);
+        }
+      }
+    }
+    return [...map.values()];
+  }
+
   // ---------------------------------------------------------------- search engine
   const STOP = new Set(["a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from", "how",
     "i", "in", "is", "it", "me", "my", "of", "on", "or", "the", "to", "what", "when", "where", "which", "who",
@@ -189,6 +240,7 @@
     children: ["childhood", "pediatric"], child: ["childhood", "pediatric"], pediatric: ["childhood"],
     drug: ["medicine", "medicines"], drugs: ["medicine", "medicines"], medication: ["medicine"], medications: ["medicine"],
     meds: ["medicine"], study: ["trial", "studies"], studies: ["trial", "trials"], tumor: ["cancer"], tumors: ["cancer"],
+    experiment: ["trial", "study"], experiments: ["trial", "study"], experimental: ["trial"],
     carcinoma: ["cancer"], liver: ["hepatocellular"], hcc: ["hepatocellular", "liver"], nsclc: ["nonsmall"],
     tnbc: ["triplenegative"], hpv: ["papillomavirus"], mammogram: ["mammography"], mammograms: ["mammography"],
     pap: ["cytology", "smear"], cart: ["car"], symptom: ["symptoms", "signs"], signs: ["symptoms"],
@@ -325,11 +377,15 @@
         addDoc({ kind: "Research", title: r.title, url: r.url, types: [c.id], desc: [r.kind, r.journal, fmtDate(r.date)].filter(Boolean).join(" · "),
           text: [r.kind, r.journal, names, "research study paper"].join(" ") });
       }
-      for (const t of u.trials || []) {
-        addDoc({ kind: "Clinical trial", title: t.title, url: t.url, types: [c.id],
-          desc: [t.nctId, prettyPhase(t.phase), t.status, t.ages ? "ages " + t.ages : ""].filter(Boolean).join(" · "),
-          text: [t.nctId, t.phase, t.status, strings(t.countries), names, "clinical trial study"].flat().join(" ") });
-      }
+    }
+    // A study can be listed for several cancer types and in more than one group: index it once.
+    for (const e of state.trials) {
+      const t = e.t;
+      const tests = strings(t.tests);
+      addDoc({ kind: "Clinical trial", title: t.title, url: t.url, types: e.types,
+        desc: [t.nctId, prettyPhase(t.phase), t.status, tests.length ? "testing " + tests.join(", ") : "", t.ages ? "ages " + t.ages : ""].filter(Boolean).join(" · "),
+        text: [t.nctId, t.phase, STATUS_WORDS[t.status] || t.status, tests, t.sponsor, strings(t.countries),
+          e.types.map((id) => typeNames(state.byId[id])), "clinical trial research study"].flat().join(" ") });
     }
     for (const m of medicines.values()) {
       const types = [...new Set(m.entries.map((e) => e.type))];
@@ -516,23 +572,29 @@
     ["U.S. FDA", "https://www.fda.gov/drugs/resources-information-approved-drugs/oncology-cancerhematologic-malignancies-approval-notifications", "Official oncology and hematology approval notifications."],
     ["WHO & IARC", "https://gco.iarc.who.int/", "Global cancer statistics (GLOBOCAN) and prevention guidance."],
     ["PubMed", "https://pubmed.ncbi.nlm.nih.gov/", "Newest peer-reviewed papers for every cancer type, refreshed weekly."],
-    ["ClinicalTrials.gov", "https://clinicaltrials.gov/", "Recruiting interventional studies with eligible ages and locations, refreshed weekly."],
+    ["ClinicalTrials.gov", "https://clinicaltrials.gov/", "New, recruiting and ongoing interventional studies with what they test, eligibility and locations, refreshed weekly."],
   ];
   const POPULAR = ["Immunotherapy", "CAR T-cell therapy", "HPV vaccine", "Lung cancer screening", "BRCA", "Antibody-drug conjugate"];
 
   function totals() {
     let papers = 0;
-    let trials = 0;
-    for (const u of Object.values(state.updates.byType || {})) {
-      papers += (u.research || []).length;
-      trials += (u.trials || []).length;
-    }
-    return { papers, trials, news: (state.updates.news || []).length };
+    for (const u of Object.values(state.updates.byType || {})) papers += (u.research || []).length;
+    return { papers, trials: state.trials.length, news: (state.updates.news || []).length };
+  }
+  // A type's saved studies by group, each study only in the first group that lists it (new, recruiting, ongoing).
+  function typeTrialGroups(u) {
+    const seen = new Map();
+    return TRIAL_GROUPS.map((g) => {
+      const all = records(u[g.key]);
+      const items = all.filter((t) => !seen.has(trialKey(t)) && seen.set(trialKey(t), g));
+      return { g, items, shownIn: all.length && !items.length ? seen.get(trialKey(all[0])) : null };
+    });
   }
 
   function typeCard(c) {
     const u = state.updates.byType[c.id] || {};
     const fresh = (c.approvals || []).some((a) => isRecent(a.date, 12));
+    const trials = typeTrialGroups(u).reduce((n, x) => n + x.items.length, 0);
     return el("article", { class: "type-card reveal", "data-type": c.id, "data-accent": c.id },
       el("div", { class: "type-top" }, el("span", { class: "card-ico" }, icon("ribbon")), el("span", { class: "go" }, icon("arrow"))),
       el("h4", null, el("a", { href: typeHref(c.id) }, c.name)),
@@ -541,7 +603,7 @@
         fresh ? el("li", { class: "hot" }, "New approvals") : null,
         el("li", null, plural(c.medicines.length, "medicine group")),
         (u.research || []).length ? el("li", null, plural(u.research.length, "new paper")) : null,
-        (u.trials || []).length ? el("li", null, plural(u.trials.length, "trial")) : null));
+        trials ? el("li", null, plural(trials, "trial")) : null));
   }
 
   function approvalCard(a) {
@@ -577,22 +639,99 @@
         r.date ? el("span", null, "· " + fmtDate(r.date)) : null,
         pmc ? extLink(pmc, "Free full text", "src-link", true) : null));
   }
-  function trialItem(t) {
+  function trialItem(t, opts) {
+    const o = opts || {};
     const countries = strings(t.countries);
     const where = countries.slice(0, 3).join(", ") + (countries.length > 3 ? " +" + (countries.length - 3) + " more" : "");
     const sites = Number.isInteger(t.sites) && t.sites > 0 ? plural(t.sites, "site") : "";
+    const tests = strings(t.tests);
     const details = [
       t.ages ? el("span", null, "Ages " + t.ages) : null,
       t.sex ? el("span", null, t.sex + " only") : null,
       countries.length ? el("span", { class: "where", title: countries.join(", ") }, icon("pin"), where + (sites ? " · " + sites : "")) : null,
     ].filter(Boolean);
-    return el("li", null, extLink(t.url, t.title, "title"),
+    const when = (date, estimated) => (date ? fmtDate(date) + (estimated ? " (estimated)" : "") : "");
+    const fact = (label, value, title) => (value ? el("span", { title }, el("b", null, label + ": "), value) : null);
+    const facts = [
+      fact("Sponsor", typeof t.sponsor === "string" ? t.sponsor : ""),
+      fact("Participants", Number.isInteger(t.enrollment) && t.enrollment > 0
+        ? t.enrollment.toLocaleString("en-US") + (t.enrollmentEstimated ? " planned" : " enrolled") : ""),
+      fact("Start", when(t.start, t.startEstimated)),
+      fact("Primary completion", when(t.completion, t.completionEstimated), COMPLETION_HELP),
+    ].filter(Boolean);
+    const status = typeof t.status === "string" ? t.status : "";
+    const tone = status === "Recruiting" ? "" : /^(Not yet recruiting|Enrolling by invitation)$/.test(status) ? " soon" : " closed";
+    const posted = o.group === "new" && t.posted;
+    return el("li", { "data-group": o.group }, extLink(t.url, t.title, "title"),
       el("div", { class: "meta" },
         prettyPhase(t.phase) ? el("span", { class: "badge phase" }, prettyPhase(t.phase)) : null,
-        t.status ? el("span", { class: "badge status" }, t.status) : null,
+        status ? el("span", { class: "badge status" + tone }, status) : null,
         t.nctId ? el("span", null, t.nctId) : null,
-        t.updated ? el("span", null, "· updated " + fmtDate(t.updated)) : null),
-      details.length ? el("div", { class: "meta trial-details" }, details) : null);
+        posted ? el("span", null, "· first posted " + fmtDate(t.posted)) : t.updated ? el("span", null, "· updated " + fmtDate(t.updated)) : null),
+      tests.length ? el("p", { class: "trial-tests" }, el("b", null, "Testing: "), tests.join(", ")) : null,
+      details.length ? el("div", { class: "meta trial-details" }, details) : null,
+      facts.length ? el("div", { class: "meta trial-facts" }, facts) : null,
+      t.summary ? el("details", { class: "trial-summary" }, el("summary", null, "About this study"), el("p", null, t.summary)) : null,
+      (o.types || []).length ? el("div", { class: "news-tags" }, o.types.map(typeTag)) : null);
+  }
+  // Like pagedList, but builds items only when they are shown: the full lists would make the prerendered page heavy.
+  function lazyList(container, lists, step, initial) {
+    let key = initial;
+    let shown = 0;
+    const more = el("button", { type: "button", class: "btn" }, "Show more");
+    const row = el("div", { class: "more-row" }, more);
+    function show(reset) {
+      const list = lists[key] || [];
+      if (reset) { container.replaceChildren(); shown = 0; }
+      container.append(...list.slice(shown, shown + step).map((make) => make()));
+      shown = Math.min(list.length, shown + step);
+      row.hidden = shown >= list.length;
+      more.textContent = "Show more (" + (list.length - shown) + ")";
+    }
+    more.addEventListener("click", () => show(false));
+    show(true);
+    return { row, setFilter(f) { key = f; show(true); } };
+  }
+  // Home: the newest saved studies for all cancer types, and how many ClinicalTrials.gov lists in each group.
+  function trialsSection() {
+    const counts = state.updates.trialTotals && typeof state.updates.trialTotals === "object" ? state.updates.trialTotals : {};
+    const known = TRIAL_GROUPS.filter((g) => Number.isInteger(counts[g.id]) && counts[g.id] >= 0);
+    const lists = {};
+    for (const g of TRIAL_GROUPS) {
+      const date = (e) => String((g.id === "new" ? e.t.posted : e.t.updated) || "");
+      lists[g.id] = state.trials.filter((e) => e.groups.has(g.id)).sort((a, b) => date(b).localeCompare(date(a)))
+        .map((e) => () => trialItem(e.t, { group: g.id, types: e.types }));
+    }
+    const groups = TRIAL_GROUPS.filter((g) => lists[g.id].length);
+    const list = el("ul", { class: "items" });
+    const paged = groups.length ? lazyList(list, lists, 6, groups[0].id) : null;
+    const since = newSince();
+    return section("trials", "flask", "Clinical trials", "New & ongoing research",
+      "Studies testing new treatments, screening and prevention in people (interventional studies), from ClinicalTrials.gov." +
+        (since ? " New studies were first posted since " + fmtDate(since) + "." : "") +
+        (known.length ? " Totals are for a ClinicalTrials.gov search for “cancer”" + (state.updates.generatedAt ? " on " + fmtDate(state.updates.generatedAt) : "") + "." : ""),
+      groups.length > 1 ? filterBar("Show studies", groups.map((g) => [g.id, g.label]), (f) => paged.setFilter(f)) : null,
+      known.length ? el("div", { class: "trial-totals" }, known.map((g) =>
+        el("a", { class: "trial-total reveal", href: trialsGroupSearch(ALL_CANCERS_QUERY, g), target: "_blank", rel: "noopener noreferrer",
+          title: "See them on ClinicalTrials.gov" },
+        el("b", null, counts[g.id].toLocaleString("en-US")), el("span", null, g.label, icon("external"))))) : null,
+      groups.length ? [el("div", { class: "card reveal" }, list), paged.row]
+        : [pendingNotice(), el("p", { class: "empty" }, "No studies saved yet. ", extLink(trialsSearch(ALL_CANCERS_QUERY), "Search ClinicalTrials.gov"))]);
+  }
+  // Type page: one card per group, with the number of matching studies on ClinicalTrials.gov.
+  function trialGroupCard(c, g, items, shownIn, total) {
+    const n = Number.isInteger(total) && total >= 0 ? total : null;
+    const id = "trials-" + g.id;
+    const empty = shownIn ? "Listed under " + shownIn.label + " above."
+      : n === 0 ? "None listed on ClinicalTrials.gov at the last update." : "No studies saved yet.";
+    return el("section", { class: "card reveal", id, "aria-labelledby": id + "-h" },
+      el("h3", { id: id + "-h" }, el("span", { class: "card-ico" }, icon(g.icon)), g.label,
+        n != null ? [" ", el("span", { class: "count" }, n.toLocaleString("en-US"), el("span", { class: "sr-only" }, " on ClinicalTrials.gov"))] : null),
+      el("p", { class: "meta trial-intro" }, trialIntro(g)),
+      items.length ? el("ul", { class: "items" }, items.map((t) => trialItem(t, { group: g.id }))) : el("p", { class: "empty" }, empty),
+      el("p", { class: "meta" }, extLink(trialsGroupSearch(c.query, g),
+        n ? (n > 1 ? "All " : "") + n.toLocaleString("en-US") + " " + noun(n, g.one, g.many) + " on ClinicalTrials.gov" : "Search ClinicalTrials.gov",
+        "src-link", true)));
   }
 
   function renderHome(v) {
@@ -603,7 +742,7 @@
       ["grid", state.cancers.length, "cancer type explained", "cancer types explained"],
       ["sparkles", recent.length, "recent FDA approval"],
       ["book", t.papers, "new research paper"],
-      ["flask", t.trials, "recruiting trial"],
+      ["flask", t.trials, "clinical trial"],
     ].filter((s, i) => i !== 1 || s[1] > 0);
     if (stats.length < 4) stats.push(["news", t.news, "news story", "news stories"]);
     const parts = [
@@ -612,7 +751,7 @@
         ? el("p", { class: "updated-chip" }, "Research, trials and news updated " + fmtDate(state.updates.generatedAt) + " · refreshed every Monday")
         : pendingNotice(),
       section("types", "grid", "Explore", "Explore by cancer type",
-        "Symptoms, screening, treatment options, approved medicines, the newest research and recruiting trials for each type.", null,
+        "Symptoms, screening, treatment options, approved medicines, the newest research and clinical trials for each type.", null,
         groups.map((g) => {
           const list = state.cancers.filter((c) => c.group === g);
           return [el("h3", { class: "group-title" }, g, el("span", { class: "count" }, list.length)), el("div", { class: "type-grid" }, list.map(typeCard))];
@@ -626,6 +765,8 @@
         "New medicines and new uses approved by the U.S. Food and Drug Administration, each linked to the official announcement.",
         feedLink(feedHref(), "new FDA approvals"), grid, paged.row));
     }
+
+    parts.push(trialsSection());
 
     const news = state.updates.news || [];
     const list = el("div", { class: "news-list" });
@@ -662,7 +803,9 @@
   function renderType(v, c) {
     const u = state.updates.byType[c.id] || {};
     const research = u.research || [];
-    const trials = u.trials || [];
+    const trialGroups = typeTrialGroups(u);
+    const trials = trialGroups.reduce((n, x) => n + x.items.length, 0);
+    const trialCounts = u.trialTotals && typeof u.trialTotals === "object" ? u.trialTotals : {};
     const news = (state.updates.news || []).filter((n) => (n.types || []).includes(c.id));
     const approvals = (c.approvals || []).slice().sort(byDateDesc);
     const tabs = [["overview", "Overview", "activity"], ["medicines", "Medicines", "pill"],
@@ -691,7 +834,7 @@
         el("div", { class: "quick-stats" },
           quick(c.medicines.length, "medicine group"),
           approvals.length ? quick(approvals.length, "recent approval") : null,
-          quick(research.length, "new paper"), quick(trials.length, "recruiting trial"), quick(news.length, "news story", "news stories"))),
+          quick(research.length, "new paper"), quick(trials, "clinical trial"), quick(news.length, "news story", "news stories"))),
       el("nav", { class: "subnav", "aria-label": "On this page" },
         el("ul", null, tabs.map(([id, label, ic]) => el("li", null, el("a", { href: typeHref(c.id, id), "data-spy": id }, icon(ic), label))))),
       sec("overview", "Overview", "activity", el("div", { class: "two-col" },
@@ -714,10 +857,8 @@
         ? [el("ul", { class: "items" }, research.map(researchItem)),
           el("p", { class: "meta" }, extLink(pubmedSearch(c.query), "More on PubMed", "src-link", true))]
         : el("p", { class: "empty" }, "No recent papers saved yet. ", extLink(pubmedSearch(c.query), "Search PubMed now")))),
-      sec("trials", "Recruiting clinical trials", "flask", el("div", { class: "card reveal" }, trials.length
-        ? [el("ul", { class: "items" }, trials.map(trialItem)),
-          el("p", { class: "meta" }, extLink(trialsSearch(c.query), "All recruiting trials on ClinicalTrials.gov", "src-link", true))]
-        : el("p", { class: "empty" }, "No trials saved yet. ", extLink(trialsSearch(c.query), "Search ClinicalTrials.gov")))),
+      sec("trials", "Clinical trials", "flask", el("div", { class: "trial-groups" },
+        trialGroups.map(({ g, items, shownIn }) => trialGroupCard(c, g, items, shownIn, trialCounts[g.id])))),
       sec("news", "News", "news", news.length ? el("div", { class: "news-list" }, news.map(newsItem))
         : el("div", { class: "card" }, el("p", { class: "empty" }, "No recent news tagged for this cancer type. ", el("a", { href: "./#news" }, "See all cancer news")))),
       el("p", { class: "reviewed" },
@@ -855,7 +996,7 @@
       const c = state.byId[r.id];
       url = SITE + typeHref(c.id);
       title = c.name + ": symptoms, treatment, medicines & latest research | " + SITE_NAME;
-      desc = truncate(firstSentence(c.summary) + " Symptoms, risk factors, screening, treatment options, approved medicines, new FDA approvals, recruiting trials and the latest research.", 300);
+      desc = truncate(firstSentence(c.summary) + " Symptoms, risk factors, screening, treatment options, approved medicines, new FDA approvals, new and ongoing clinical trials and the latest research.", 300);
       const drugs = [...new Set(c.medicines.flatMap((m) => m.name.split(/\s*(?:\/|,|\+)\s*/))
         .map((s) => s.replace(/\s*\(.*$/, "").replace(/[()]/g, "").trim()).filter((s) => s.length > 2 && !/^chemo(therapy)?$/i.test(s)))];
       ld = [website, org,
@@ -911,7 +1052,7 @@
     return el("div", { id: "hero-text", class: "hero-text" },
       el("p", { class: "eyebrow" }, "Free · Open source · Updated every week"),
       el("h1", { class: "hero-title" }, "Cancer information from trusted sources, ", el("span", { class: "grad" }, "updated every week.")),
-      el("p", { class: "tagline" }, "Search symptoms, treatments, approved medicines, recruiting clinical trials and new research for " + state.cancers.length + " cancer types — sourced from NCI, FDA, WHO, PubMed and ClinicalTrials.gov."));
+      el("p", { class: "tagline" }, "Search symptoms, treatments, approved medicines, new and ongoing clinical trials and the latest research for " + state.cancers.length + " cancer types — sourced from NCI, FDA, WHO, PubMed and ClinicalTrials.gov."));
   }
 
   function updateChrome(r, initial) {
@@ -1176,6 +1317,16 @@
     if (b.getAttribute("data-action") === "share") sharePage(b);
     else if (b.getAttribute("data-action") === "print") window.print();
   }
+  // Paper can't expand "About this study", so trial summaries are opened while printing.
+  let openedForPrint = [];
+  function openSummariesForPrint() {
+    openedForPrint = $$("details.trial-summary:not([open])");
+    openedForPrint.forEach((d) => { d.open = true; });
+  }
+  function closeSummariesAfterPrint() {
+    openedForPrint.forEach((d) => { d.open = false; });
+    openedForPrint = [];
+  }
 
   // ---------------------------------------------------------------- init
   function submitSearch(q) {
@@ -1192,6 +1343,8 @@
     if (narrow) { fitPlaceholder(); narrow.addEventListener("change", fitPlaceholder); }
     doc.addEventListener("click", onLinkClick);
     doc.addEventListener("click", onToolClick);
+    window.addEventListener("beforeprint", openSummariesForPrint);
+    window.addEventListener("afterprint", closeSummariesAfterPrint);
     $("#search-form").addEventListener("submit", (e) => {
       e.preventDefault();
       const q = input.value.trim();
@@ -1292,6 +1445,7 @@
         }
       }
       state.approvals = [...approvals.values()].sort(byDateDesc);
+      state.trials = collectTrials();
       buildIndex();
     } catch (err) {
       // Keep prerendered content readable; its links still work as normal page loads.
