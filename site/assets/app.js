@@ -185,6 +185,7 @@
   const STATUS_WORDS = { "Active, not recruiting": "active ongoing", "Not yet recruiting": "upcoming" };
   const records = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : []);
   const trialKey = (t) => t.nctId || t.url || t.title;
+  const trialUpdated = (t) => /^\d{4}-\d{2}(?:-\d{2})?$/.test(t.updated || "") ? t.updated : "";
   // Studies first posted on ClinicalTrials.gov on or after this date count as new.
   function newSince() {
     const s = String(state.updates.newTrialsSince || "");
@@ -214,6 +215,7 @@
           const k = trialKey(t);
           if (!map.has(k)) map.set(k, { t, types: [], groups: new Set() });
           const e = map.get(k);
+          if (trialUpdated(t) > trialUpdated(e.t)) e.t = t;
           if (!e.types.includes(c.id)) e.types.push(c.id);
           e.groups.add(g.id);
         }

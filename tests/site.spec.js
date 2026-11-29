@@ -158,6 +158,33 @@ test("home page shows the newest studies for every cancer type and ClinicalTrial
   await expect(items.first().locator(".news-tags a")).toHaveText(["Breast cancer", "Lung cancer"]); // one study, two types
 });
 
+test("duplicate studies use the most recently updated details for home and search", async ({ page }) => {
+  const old = { ...ONGOING_TRIAL, status: "Recruiting", updated: "2026-09-01", sponsor: "Old sponsor" };
+  const current = { ...ONGOING_TRIAL, updated: "2026-10-01", sponsor: "Current sponsor" };
+  const undated = { ...old, updated: "" };
+  const byType = {
+    breast: { newTrials: [undated], trials: [old], ongoingTrials: [current] },
+    lung: { ongoingTrials: [old, undated, { ...current, sponsor: "Equal-date sponsor" }] },
+  };
+  await page.route("**/data/updates.json", (route) => route.fulfill({ json: { ...FIXTURE, byType } }));
+  await page.goto("/");
+  const section = page.locator("#trials");
+  for (const group of ["New studies", "Recruiting now", "Ongoing studies"]) {
+    await section.getByRole("button", { name: group }).click();
+    const items = section.locator(".items li");
+    await expect(items).toHaveCount(1);
+    await expect(items.locator(".badge.status")).toHaveText("Active, not recruiting");
+    await expect(items.locator(".trial-facts")).toContainText("Current sponsor");
+    await expect(items.locator(".news-tags a")).toHaveText(["Breast cancer", "Lung cancer"]);
+  }
+  const trials = page.locator('#results .result[data-kind="Clinical trial"]');
+  await page.goto("/?q=ongoing%20NCT00000003");
+  await expect(trials).toHaveCount(1);
+  await expect(trials.first()).toContainText("Active, not recruiting");
+  await page.goto("/?q=recruiting%20NCT00000003");
+  await expect(trials).toHaveCount(0);
+});
+
 test("trials still show with data saved before studies were grouped", async ({ page }) => {
   const old = { generatedAt: FIXTURE.generatedAt, byType: { lung: { trials: [{ title: "An Older Recruiting Study", url: "https://clinicaltrials.gov/study/NCT00000009",
     nctId: "NCT00000009", status: "Recruiting", phase: "Phase 2", updated: "2026-10-01" }] } }, news: [] };
