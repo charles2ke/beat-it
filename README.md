@@ -5,7 +5,7 @@
 [![CI](https://github.com/charles2ke/beat-it/actions/workflows/ci.yml/badge.svg)](https://github.com/charles2ke/beat-it/actions/workflows/ci.yml)
 [![Deploy](https://github.com/charles2ke/beat-it/actions/workflows/pages.yml/badge.svg)](https://github.com/charles2ke/beat-it/actions/workflows/pages.yml)
 
-Beat It is a free, fast, searchable website about cancer. It covers symptoms, risk factors, screening, treatments, approved medicines, new FDA approvals, recruiting clinical trials, the latest research and news for **22 cancer types**. Research, trials and news refresh automatically **every Monday**.
+Beat It is a free, fast, searchable website about cancer. It covers symptoms, risk factors, screening, treatments, approved medicines, new FDA approvals, new and ongoing clinical trials, the latest research and news for **22 cancer types**. Research, trials and news refresh automatically **every Monday**.
 
 🌐 **Live site: https://charles2ke.github.io/beat-it/**
 
@@ -14,16 +14,17 @@ Beat It is a free, fast, searchable website about cancer. It covers symptoms, ri
 ## Features
 
 - **Instant search.** Suggestions appear as you type and work with the keyboard. Press <kbd>/</kbd> or <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd> to search from any page.
-  - Search covers cancer types, medicines, treatments, biomarkers (`EGFR`, `HER2`, `BRCA`), questions, approvals, papers, trials and news.
+  - Search covers cancer types, medicines, treatments, biomarkers (`EGFR`, `HER2`, `BRCA`), questions, approvals, papers, trials and news. Trials can also be found by what they test, their sponsor, and whether they are recruiting or ongoing.
   - Small typos are corrected ("did you mean…"), and synonyms and abbreviations work (`chemo`, `NSCLC`, `CAR T`).
   - Results can be filtered by type.
   - Every search links to live results on PubMed, ClinicalTrials.gov, cancer.gov and WHO.
 - **A page for every cancer type.** Each page has an overview, symptoms, risk factors, screening, treatment options and example medicines. Recently approved medicines get a **New** badge.
-  - Pages also include an approvals timeline, the latest PubMed papers, recruiting trials and tagged news, with section navigation.
+  - Pages also include an approvals timeline, the latest PubMed papers, clinical trials (new, recruiting and ongoing) and tagged news, with section navigation.
   - Papers are labelled by study type (guideline, meta-analysis, randomized trial…) and link to free full text when PubMed Central has it.
-  - Trials show who can join (ages, and sex when only one is eligible) and the countries where they run, with the number of sites.
-  - **Share** and **Print** buttons. Printed pages use a clean light layout and include the address of each paper and trial.
+  - Trials show what they test, who can join (ages, and sex when only one is eligible), the countries where they run with the number of sites, the sponsor, the number of participants, the start and primary completion dates, and a short summary.
+  - **Share** and **Print** buttons. Printed pages use a clean light layout and include the address of each paper and trial, and each trial's summary.
 - **What's new.** FDA oncology approvals since 2024, each linked to the official announcement. Approvals that cover several cancer types are shown once.
+- **New & ongoing research.** The home page lists the clinical trials saved for every cancer type, filterable into new, recruiting and ongoing studies, with ClinicalTrials.gov totals for all cancer studies.
 - **Approval feeds.** Follow new approvals in any feed reader: [`feed.xml`](https://charles2ke.github.io/beat-it/feed.xml) for all cancer types, or `type/<id>/feed.xml` for one (e.g. [lung](https://charles2ke.github.io/beat-it/type/lung/feed.xml)). The feeds are Atom and list up to 50 approvals each.
 - **Helpful 404 page.** A mistyped address such as `/type/lungs/` suggests the pages it probably meant.
 - **News labelled by source.** Stories are marked **Official** (health agencies and cancer organisations such as WHO, NCI, FDA and Cancer Research UK), **Science** (research news services and journals) or **Press**. They can be filtered, and press coverage is capped so it never crowds out official sources.
@@ -53,11 +54,16 @@ Beat It is a free, fast, searchable website about cancer. It covers symptoms, ri
 | Medicines and new approvals | [FDA oncology approvals](https://www.fda.gov/drugs/resources-information-approved-drugs/oncology-cancer-hematologic-malignancies-approval-notifications) | Reviewed by hand |
 | Key facts | [IARC / WHO GLOBOCAN 2024](https://gco.iarc.who.int/today), [WHO cancer fact sheet](https://www.who.int/news-room/fact-sheets/detail/cancer) | Reviewed by hand |
 | Latest research | [PubMed](https://pubmed.ncbi.nlm.nih.gov/) (NCBI E-utilities) | Weekly, automatic |
-| Recruiting trials | [ClinicalTrials.gov](https://clinicaltrials.gov/) API v2 | Weekly, automatic |
+| New, recruiting and ongoing clinical trials | [ClinicalTrials.gov](https://clinicaltrials.gov/) API v2 | Weekly, automatic |
 | News | RSS feeds from NCI, IARC, WHO, ScienceDaily, Medical Xpress and Google News, filtered for cancer topics and tagged by cancer type | Weekly, automatic |
 
 - **Research** lists up to 6 papers per cancer type, newest first, from the latest added to PubMed in the last 30 days. Papers whose title names the cancer type are picked before broader papers that only mention it, and corrections, retraction notices, commentary and preprints are left out.
-- **Trials** are recruiting interventional studies, which test a treatment or another intervention such as screening, most recently updated first (up to 5 per cancer type). Observational studies are left out.
+- **Trials** are interventional studies, which test a treatment or another intervention such as screening. Observational studies are left out. Each cancer type lists up to 5 studies in each of three groups:
+  - **New studies**: first posted in the last 30 days and recruiting, not yet recruiting or enrolling by invitation, newest first.
+  - **Recruiting now**: looking for participants, most recently updated first.
+  - **Ongoing studies**: active, not recruiting. Enrollment has closed and participants are being treated or followed up, most recently updated first.
+
+  Each group also shows how many matching studies ClinicalTrials.gov has and links to a search for them there. The home page shows the same totals for a ClinicalTrials.gov search for all cancer studies.
 
 If a source is temporarily unavailable, the updater keeps the last good data for that source (news is kept per feed), so the site never goes blank.
 
@@ -141,7 +147,12 @@ One-time setup: in **Settings → Pages**, set **Source** to **GitHub Actions**.
 | Field | Description |
 | --- | --- |
 | `research` | `[{ title, url, journal, date, kind, pmc, pmid }]`. `date` is an ISO date (`YYYY-MM` when PubMed gives no day) and never in the future. `kind` is the study type, e.g. `Randomized trial`. `pmc` is the PubMed Central ID for free full text. Both are `""` when unknown |
-| `trials` | `[{ title, url, nctId, status, phase, updated, ages, sex, countries, sites }]`. `ages` reads like `18 years and older` and `sex` is `Female` or `Male`; `""` means no limit. `countries` lists the countries with the most sites first, and `sites` counts all study locations |
+| `trials` | Recruiting studies: `[{ title, url, nctId, status, phase, updated, ages, sex, countries, sites, posted, start, startEstimated, completion, completionEstimated, enrollment, enrollmentEstimated, sponsor, tests, summary }]`. `ages` reads like `18 years and older` and `sex` is `Female` or `Male`; `""` means no limit. `countries` lists the countries with the most sites first, and `sites` counts all study locations. `posted` (first posted), `start` and `completion` (primary completion) are ISO dates (`YYYY-MM` when only the month is known) or `""`, and `startEstimated` / `completionEstimated` mark the sponsor's estimates. `enrollment` is the number of participants, a target when `enrollmentEstimated` is true, and `0` when unknown. `tests` lists what the study tests, leaving out comparison arms such as placebo and routine procedures such as biopsies unless nothing else is listed. `summary` is ClinicalTrials.gov's brief summary, cut to about 300 characters |
+| `newTrials` | Studies first posted on or after `newTrialsSince` that are recruiting, not yet recruiting or enrolling by invitation, with the same fields |
+| `ongoingTrials` | Active, not recruiting studies, with the same fields |
+| `trialTotals` | `{ new, recruiting, ongoing }`: how many matching studies ClinicalTrials.gov has for the cancer type; `null` when unknown |
+
+At the top level, `newTrialsSince` is the ISO date 30 days before the update, and `trialTotals` holds the same counts for a ClinicalTrials.gov search for all cancer studies. Data saved before trials were grouped only has `trials` with the first ten fields; the site still shows it.
 
 ## Contributing content
 

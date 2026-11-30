@@ -9,8 +9,11 @@ Sources:
   * PubMed (NCBI E-utilities)   - the latest papers added in the last month per cancer type, preferring
                                    titles that name the type, without corrections, retraction notices,
                                    commentary or preprints
-  * ClinicalTrials.gov API v2    - recently updated, recruiting interventional trials per cancer type,
-                                   with age/sex eligibility and the countries where they run
+  * ClinicalTrials.gov API v2    - interventional trials per cancer type: new studies (first posted in the
+                                   last month), recruiting studies and ongoing studies (enrollment closed,
+                                   results still to come), with what they test, sponsor, size, dates,
+                                   eligibility and countries, plus how many studies each group has for
+                                   each type and for all cancers
   * RSS/Atom news feeds          - cancer news from health agencies ("official"),
                                    science news services ("research") and the press
                                    ("media"), tagged by cancer type
@@ -31,6 +34,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -46,7 +50,12 @@ TIMEOUT = 30
 PUBMED_DAYS = 30
 PUBMED_PER_TYPE = 6
 PUBMED_FETCH = 40  # candidates: notices are dropped and titles that name the cancer type are preferred
-TRIALS_PER_TYPE = 5
+TRIALS_PER_TYPE = 5  # per group: new, recruiting and ongoing
+NEW_TRIAL_DAYS = 30  # a study counts as new for this long after ClinicalTrials.gov first posts it
+TRIAL_SUMMARY_CHARS = 300
+TRIAL_TESTS_MAX = 6
+TRIALS_REQUEST_GAP = 1.3  # seconds between ClinicalTrials.gov requests; it limits clients to about 50 a minute
+ALL_CANCERS_QUERY = "cancer"  # condition search behind the site-wide trial totals
 NEWS_DAYS = 14
 NEWS_MAX = 60
 MEDIA_MAX = 20  # press stories must not crowd out health agencies and science news
@@ -95,12 +104,15 @@ def http_get(url: str) -> bytes:
 
 
 def get_json(url: str, retries: int = 3) -> dict:
+    status = ""
     for attempt in range(retries):
         try:
             return json.loads(http_get(url).decode("utf-8"))
-        except Exception:  # network / rate-limit errors
+        except Exception as err:  # network / rate-limit errors
+            # Only the status code is reported: the URL can contain an API key.
+            status = f" (HTTP {err.code})" if isinstance(err, urllib.error.HTTPError) else ""
             time.sleep(2 * (attempt + 1))
-    raise RuntimeError(f"GET request failed after {retries} attempts") from None
+    raise RuntimeError(f"GET request failed after {retries} attempts{status}") from None
 
 
 def safe_url(url: str | None) -> str | None:
@@ -285,7 +297,45 @@ def fetch_pubmed(query: str, topic: re.Pattern[str] | None = None) -> list[dict]
 
 # --------------------------------------------------------------------- ClinicalTrials
 
-TRIAL_FIELDS = "NCTId,BriefTitle,OverallStatus,Phase,LastUpdatePostDate,MinimumAge,MaximumAge,Sex,LocationCountry"
+TRIAL_FIELDS = ",".join((
+    "NCTId", "BriefTitle", "Phase", "MinimumAge", "MaximumAge", "Sex", "LocationCountry",
+    "BriefSummary", "LeadSponsorName", "InterventionName",
+    # Status and the posting, start and primary completion dates, each date marked ACTUAL or ESTIMATED.
+    "protocolSection.statusModule",
+    "protocolSection.designModule.enrollmentInfo",  # participant count, also ACTUAL or ESTIMATED
+))
+# Studies listed for each cancer type: group -> (key in updates.json, statuses, order).
+TRIAL_GROUPS = {
+    # First posted in the last NEW_TRIAL_DAYS days and open, or about to open, to participants.
+    "new": ("newTrials", "NOT_YET_RECRUITING,RECRUITING,ENROLLING_BY_INVITATION", "StudyFirstPostDate:desc"),
+    "recruiting": ("trials", "RECRUITING", "LastUpdatePostDate:desc"),
+    # Enrollment has closed; participants are still being treated or followed up and results are still to come.
+    "ongoing": ("ongoingTrials", "ACTIVE_NOT_RECRUITING", "LastUpdatePostDate:desc"),
+}
+TRIAL_STATUS = {
+    "NOT_YET_RECRUITING": "Not yet recruiting",
+    "RECRUITING": "Recruiting",
+    "ENROLLING_BY_INVITATION": "Enrolling by invitation",
+    "ACTIVE_NOT_RECRUITING": "Active, not recruiting",
+}
+# Comparison arms such as a placebo: what a study compares against rather than what it tests.
+CONTROL_ARM = re.compile(
+    r"^(?:matching\s+)?(?:placebos?|sham|vehicle|usual\s+care|no\s+(?:intervention|treatment)|control|best\s+practice"
+    r"|(?:best\s+supportive\s+|standard[\s-]+(?:of[\s-]+)?)care)\b",
+    re.IGNORECASE,
+)
+# Routine study procedures that many records list as interventions next to what is actually being tested.
+STUDY_PROCEDURE = re.compile(
+    r"(?:biospecimen|blood\s+sample|specimen|tissue)\s+collection|(?:questionnaire|survey)\s+administration"
+    r"|quality[\s-]+of[\s-]+life\s+assessment|interview|(?:patient|clinical)\s+observation"
+    r"|(?:electronic\s+)?(?:health|medical)\s+(?:record|chart)\s+review|laboratory\s+biomarker\s+analysis"
+    r"|(?:pharmacological|pharmacokinetic)\s+study|computed\s+tomography|magnetic\s+resonance\s+imaging"
+    r"|positron\s+emission\s+tomography|bone\s+scan|x-ray\s+imaging|echocardiography|multigated\s+acquisition\s+scan"
+    r"|(?:tumor\s+)?biopsy(?:\s+procedure)?|diagnostic\s+imaging",
+    re.IGNORECASE,
+)
+# A full stop that ends a sentence: not the one in "e.g." or "Dr.", and followed by a new sentence.
+SENTENCE_END = re.compile(r"(?:(?<=[a-z]{2})|(?<=[A-Z]{2})|(?<=[0-9]{2})|(?<=[%)]))\.\s+(?=[A-Z0-9])")
 # ClinicalTrials.gov uses ISO-style names ("Korea, Republic of"); show the everyday short form.
 COUNTRY_NAMES = {
     "Korea, Republic of": "South Korea",
@@ -319,6 +369,39 @@ def age_range(minimum: str | None, maximum: str | None) -> str:
     return f"up to {label(high)}" if high else ""
 
 
+def shorten(text: str, limit: int) -> str:
+    """``text`` in at most ``limit`` characters: up to a sentence end if one is late enough, else to a word and "…"."""
+    if len(text) <= limit:
+        return text
+    end = max((m.start() for m in SENTENCE_END.finditer(text, 0, limit)), default=-1)
+    if end >= limit * 0.6:
+        return text[: end + 1]
+    space = text.rfind(" ", 0, limit)
+    cut = text[:space] if space >= limit // 2 else text[: limit - 1]
+    return cut.rstrip(" ,;:-–(") + "…"
+
+
+def trial_date(struct: dict | None) -> tuple[str, bool]:
+    """A study date ("2027-03" or "2027-03-15") and whether it is the sponsor's estimate rather than actual."""
+    struct = struct if isinstance(struct, dict) else {}
+    date = str(struct.get("date") or "")
+    if not re.fullmatch(r"\d{4}-\d{2}(?:-\d{2})?", date):
+        return "", False
+    return date, struct.get("type") == "ESTIMATED"
+
+
+def trial_tests(interventions: list) -> list[str]:
+    """What a study tests: its interventions without comparison arms and routine procedures (unless that is all)."""
+    names: list[str] = []
+    for item in interventions or []:
+        name = shorten(clean_text(item.get("name")), 80) if isinstance(item, dict) else ""
+        if name and name.casefold() not in {n.casefold() for n in names}:
+            names.append(name)
+    tested = [name for name in names if not CONTROL_ARM.match(name)] or names
+    tested = [name for name in tested if not STUDY_PROCEDURE.fullmatch(name)] or tested
+    return tested[:TRIAL_TESTS_MAX]
+
+
 def parse_trials(data: dict) -> list[dict]:
     items = []
     for study in data.get("studies", []):
@@ -335,33 +418,85 @@ def parse_trials(data: dict) -> list[dict]:
                   for p in design.get("phases", [])]
         # Countries with the most study sites first.
         countries = collections.Counter(country_name(loc["country"]) for loc in locations if loc.get("country"))
+        overall = status.get("overallStatus") or ""
+        posted, _ = trial_date(status.get("studyFirstPostDateStruct"))
+        start, start_estimated = trial_date(status.get("startDateStruct"))
+        completion, completion_estimated = trial_date(status.get("primaryCompletionDateStruct"))
+        enrollment = design.get("enrollmentInfo") or {}
+        count = enrollment.get("count")
         items.append({
             "title": clean_text(ident.get("briefTitle")),
             "url": f"https://clinicaltrials.gov/study/{nct}",
             "nctId": nct,
-            "status": (status.get("overallStatus") or "").replace("_", " ").title(),
+            "status": TRIAL_STATUS.get(overall) or overall.replace("_", " ").title(),
             "phase": ", ".join(phases),
             "updated": (status.get("lastUpdatePostDateStruct") or {}).get("date", ""),
             "ages": age_range(eligibility.get("minimumAge"), eligibility.get("maximumAge")),
             "sex": {"FEMALE": "Female", "MALE": "Male"}.get(eligibility.get("sex", ""), ""),  # "" = any sex
             "countries": [name for name, _ in countries.most_common()],
             "sites": len(locations),
+            "posted": posted,  # first posted on ClinicalTrials.gov
+            "start": start,
+            "startEstimated": start_estimated,
+            # Primary completion: the last participant is examined for the main question; results follow later.
+            "completion": completion,
+            "completionEstimated": completion_estimated,
+            "enrollment": count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0,
+            "enrollmentEstimated": enrollment.get("type") == "ESTIMATED",  # a target, not the number enrolled
+            "sponsor": clean_text(proto.get("sponsorCollaboratorsModule", {}).get("leadSponsor", {}).get("name")),
+            "tests": trial_tests(proto.get("armsInterventionsModule", {}).get("interventions", [])),
+            "summary": shorten(clean_text(proto.get("descriptionModule", {}).get("briefSummary")), TRIAL_SUMMARY_CHARS),
         })
     return items
 
 
-def fetch_trials(query: str) -> list[dict]:
-    url = "https://clinicaltrials.gov/api/v2/studies?" + urllib.parse.urlencode({
-        "query.cond": query,
-        "filter.overallStatus": "RECRUITING",
-        # Studies that test an intervention (treatment, screening, prevention…); observational ones only collect data.
-        "filter.advanced": "AREA[StudyType]INTERVENTIONAL",
-        "sort": "LastUpdatePostDate:desc",
-        "pageSize": TRIALS_PER_TYPE,
-        "fields": TRIAL_FIELDS,
-        "format": "json",
-    })
-    return parse_trials(get_json(url))
+_last_trials_request = 0.0
+
+
+def get_trials_json(params: dict) -> dict:
+    """Searches ClinicalTrials.gov, leaving TRIALS_REQUEST_GAP seconds between requests."""
+    global _last_trials_request
+    wait = _last_trials_request + TRIALS_REQUEST_GAP - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    try:
+        return get_json("https://clinicaltrials.gov/api/v2/studies?" + urllib.parse.urlencode(params))
+    finally:
+        _last_trials_request = time.monotonic()
+
+
+def new_trials_since(today: dt.date) -> str:
+    return (today - dt.timedelta(days=NEW_TRIAL_DAYS)).isoformat()
+
+
+def trial_search(query: str, group: str, today: dt.date) -> dict:
+    """Search parameters for one group of studies, asking for the total number of matches too."""
+    _, statuses, order = TRIAL_GROUPS[group]
+    # Studies that test an intervention (treatment, screening, prevention…); observational ones only collect data.
+    advanced = "AREA[StudyType]INTERVENTIONAL"
+    if group == "new":
+        advanced += f" AND AREA[StudyFirstPostDate]RANGE[{new_trials_since(today)},MAX]"
+    return {"query.cond": query, "filter.overallStatus": statuses, "filter.advanced": advanced,
+            "sort": order, "countTotal": "true", "format": "json"}
+
+
+def total_count(data: dict) -> int | None:
+    total = data.get("totalCount")
+    return total if isinstance(total, int) and not isinstance(total, bool) else None
+
+
+def fetch_trials(query: str, group: str = "recruiting",
+                 today: dt.date | None = None) -> tuple[list[dict], int | None]:
+    """The first TRIALS_PER_TYPE studies of a group and how many studies the group has in all."""
+    today = today or dt.datetime.now(dt.timezone.utc).date()
+    data = get_trials_json({**trial_search(query, group, today), "pageSize": TRIALS_PER_TYPE,
+                            "fields": TRIAL_FIELDS, "markupFormat": "legacy"})  # legacy: plain-text summaries
+    return parse_trials(data), total_count(data)
+
+
+def count_trials(query: str, group: str, today: dt.date | None = None) -> int | None:
+    today = today or dt.datetime.now(dt.timezone.utc).date()
+    return total_count(get_trials_json({**trial_search(query, group, today), "pageSize": 1, "fields": "NCTId"}))
 
 
 # ------------------------------------------------------------------------------ News
@@ -515,8 +650,27 @@ def load_previous(path: Path) -> dict:
         return {}
 
 
+def fetch_trial_groups(cid: str, query: str, prev: dict, today: dt.date,
+                       errors: list[str]) -> tuple[dict, dict]:
+    """Keep failed groups' studies and non-new totals from the last run."""
+    lists, totals = {}, {}
+    prev_totals = prev.get("trialTotals") or {}
+    for group, (key, _, _) in TRIAL_GROUPS.items():
+        try:
+            lists[key], totals[group] = fetch_trials(query, group, today)
+        except Exception as err:
+            errors.append(f"{key}/{cid}: {err}")
+            kept = prev.get(key, [])
+            if group == "new":  # without the studies that are no longer new
+                since = new_trials_since(today)
+                kept = [trial for trial in kept if trial.get("posted", "") >= since]
+            lists[key], totals[group] = kept, None if group == "new" else prev_totals.get(group)
+    return lists, totals
+
+
 def build(cancers: list[dict], previous: dict, now: dt.datetime) -> tuple[dict, list[str]]:
     errors: list[str] = []
+    today = now.date()
     prev_types = previous.get("byType", {})
     by_type = {}
     for cancer in cancers:
@@ -524,16 +678,30 @@ def build(cancers: list[dict], previous: dict, now: dt.datetime) -> tuple[dict, 
         topic = topic_pattern(cancer)
         prev = prev_types.get(cid, {})
         entry = {}
-        for key, fetcher, args in (("research", fetch_pubmed, (query, topic)), ("trials", fetch_trials, (query,))):
-            try:
-                entry[key] = fetcher(*args)
-            except Exception as err:
-                errors.append(f"{key}/{cid}: {err}")
-                entry[key] = prev.get(key, [])
-            time.sleep(0.4)
+        try:
+            entry["research"] = fetch_pubmed(query, topic)
+        except Exception as err:
+            errors.append(f"research/{cid}: {err}")
+            entry["research"] = prev.get("research", [])
+        time.sleep(0.4)
+        lists, totals = fetch_trial_groups(cid, query, prev, today, errors)
+        entry.update(lists)
+        entry["trialTotals"] = totals
         named = sum(1 for paper in entry["research"] if topic.search(paper.get("title", "")))
-        log(f"{cid}: {len(entry['research'])} papers ({named} name the type), {len(entry['trials'])} trials")
+        trials = ", ".join(f"{len(entry[key])} {group} (of {'?' if totals[group] is None else totals[group]})"
+                           for group, (key, _, _) in TRIAL_GROUPS.items())
+        log(f"{cid}: {len(entry['research'])} papers ({named} name the type), trials: {trials}")
         by_type[cid] = entry
+
+    # Site-wide totals: what a ClinicalTrials.gov search for all cancer studies finds in each group.
+    prev_totals = previous.get("trialTotals") or {}
+    trial_totals = {}
+    for group in TRIAL_GROUPS:
+        try:
+            trial_totals[group] = count_trials(ALL_CANCERS_QUERY, group, today)
+        except Exception as err:
+            errors.append(f"trialTotals/{group}: {err}")
+            trial_totals[group] = None if group == "new" else prev_totals.get(group)
 
     news, ok_sources, failed_sources = fetch_news(cancers, now, previous.get("news", []))
     errors.extend(f"news/{source}: feed failed" for source in failed_sources)
@@ -546,6 +714,8 @@ def build(cancers: list[dict], previous: dict, now: dt.datetime) -> tuple[dict, 
 
     return {
         "generatedAt": now.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "newTrialsSince": new_trials_since(today),  # newTrials lists studies first posted on or after this date
+        "trialTotals": trial_totals,
         "sources": {
             "research": "PubMed (NCBI)",
             "trials": "ClinicalTrials.gov",
@@ -571,8 +741,11 @@ def main(argv: list[str] | None = None) -> int:
     args.output.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 
     total_papers = sum(len(v["research"]) for v in data["byType"].values())
-    total_trials = sum(len(v["trials"]) for v in data["byType"].values())
-    log(f"Wrote {args.output}: {total_papers} papers, {total_trials} trials, {len(data['news'])} news items")
+    trial_ids = {trial.get("nctId") for v in data["byType"].values()
+                 for key, _, _ in TRIAL_GROUPS.values() for trial in v.get(key, [])}
+    log(f"Wrote {args.output}: {total_papers} papers, {len(trial_ids)} trials, {len(data['news'])} news items")
+    log("ClinicalTrials.gov cancer studies: " + ", ".join(
+        f"{'?' if total is None else total} {group}" for group, total in data["trialTotals"].items()))
     for err in errors:
         log(f"WARNING: {err}")
     return 1 if (args.strict and errors) else 0

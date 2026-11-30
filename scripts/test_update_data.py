@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import sys
 import unittest
+import urllib.error
 import urllib.parse
 from pathlib import Path
 from unittest import mock
@@ -132,6 +133,15 @@ class ApiParsingTests(unittest.TestCase):
         self.assertNotIn(secret, str(raised.exception))
         self.assertNotIn(url, str(raised.exception))
 
+    def test_get_json_failure_reports_http_status(self):
+        url = "https://example.org/data?api_key=sensitive-api-key"
+        error = urllib.error.HTTPError(url, 429, "Too Many Requests", None, None)
+        with mock.patch.object(ud, "http_get", side_effect=error), \
+                mock.patch.object(ud.time, "sleep"):
+            with self.assertRaises(RuntimeError) as raised:
+                ud.get_json(url, retries=2)
+        self.assertEqual(str(raised.exception), "GET request failed after 2 attempts (HTTP 429)")
+
     def test_parse_pubmed_summary(self):
         data = {"result": {"uids": ["123", "456", "789", "790", "791", "792"],
                            "123": {"title": "Trial of X", "fulljournalname": "J Onc", "pubdate": "2027 Mar",
@@ -218,14 +228,29 @@ class ApiParsingTests(unittest.TestCase):
         data = {"studies": [
             {"protocolSection": {
                 "identificationModule": {"nctId": "NCT01234567", "briefTitle": "A Study"},
-                "statusModule": {"overallStatus": "RECRUITING", "lastUpdatePostDateStruct": {"date": "2026-10-01"}},
-                "designModule": {"phases": ["PHASE2", "PHASE3"]},
+                "statusModule": {"overallStatus": "RECRUITING", "lastUpdatePostDateStruct": {"date": "2026-10-01"},
+                                 "studyFirstPostDateStruct": {"date": "2026-09-20"},
+                                 "startDateStruct": {"date": "2026-11", "type": "ESTIMATED"},
+                                 "primaryCompletionDateStruct": {"date": "2029-06-30", "type": "ESTIMATED"}},
+                "designModule": {"phases": ["PHASE2", "PHASE3"],
+                                 "enrollmentInfo": {"count": 420, "type": "ESTIMATED"}},
                 "eligibilityModule": {"sex": "FEMALE", "minimumAge": "18 Years", "maximumAge": "N/A"},
+                "sponsorCollaboratorsModule": {"leadSponsor": {"name": "National Cancer Institute (NCI)"}},
+                "armsInterventionsModule": {"interventions": [
+                    {"name": "Placebo"}, {"name": "Pembrolizumab"}, {"name": "Biospecimen Collection"},
+                    {"name": "pembrolizumab"}, {"name": "Standard-of-Care Chemotherapy"}, {"name": "Olaparib"}]},
+                "descriptionModule": {"briefSummary": "This phase II/III trial compares olaparib with chemotherapy. "
+                                                      + "It tests whether the drug works better. " * 10},
                 "contactsLocationsModule": {"locations": [
                     {"country": "Japan"}, {"country": "Korea, Republic of"}, {"country": "United States"},
                     {"country": "Korea, Republic of"}, {"country": "Iran, Islamic Republic of"}]}}},
             {"protocolSection": {"identificationModule": {"nctId": "bad", "briefTitle": "x"}}},
             {"protocolSection": {"identificationModule": {"nctId": "NCT07654321", "briefTitle": "B Study"},
+                                 "statusModule": {"overallStatus": "ACTIVE_NOT_RECRUITING",
+                                                  "startDateStruct": {"date": "soon", "type": "ESTIMATED"}},
+                                 "designModule": {"enrollmentInfo": {"count": 0, "type": "ACTUAL"}},
+                                 "armsInterventionsModule": {"interventions": [
+                                     {"name": "Placebo"}, {"name": "Questionnaire Administration"}]},
                                  "eligibilityModule": {"sex": "ALL"}}},
         ]}
         items = ud.parse_trials(data)
@@ -234,8 +259,33 @@ class ApiParsingTests(unittest.TestCase):
         self.assertEqual(items[0]["phase"], "Phase 2, Phase 3")
         self.assertEqual((items[0]["ages"], items[0]["sex"], items[0]["sites"]), ("18 years and older", "Female", 5))
         self.assertEqual(items[0]["countries"], ["South Korea", "Japan", "United States", "Iran"])
+        self.assertEqual({k: items[0][k] for k in ("posted", "start", "startEstimated", "completion",
+                                                    "completionEstimated", "enrollment", "enrollmentEstimated")},
+                         {"posted": "2026-09-20", "start": "2026-11", "startEstimated": True,
+                          "completion": "2029-06-30", "completionEstimated": True,
+                          "enrollment": 420, "enrollmentEstimated": True})
+        self.assertEqual(items[0]["sponsor"], "National Cancer Institute (NCI)")
+        # Comparison arms, routine procedures and repeats are left out of what the study tests.
+        self.assertEqual(items[0]["tests"], ["Pembrolizumab", "Olaparib"])
+        self.assertLessEqual(len(items[0]["summary"]), ud.TRIAL_SUMMARY_CHARS)
+        self.assertTrue(items[0]["summary"].startswith("This phase II/III trial compares olaparib with chemotherapy."))
+        self.assertTrue(items[0]["summary"].endswith("works better."))
         self.assertEqual({k: items[1][k] for k in ("ages", "sex", "countries", "sites")},
                          {"ages": "", "sex": "", "countries": [], "sites": 0})
+        self.assertEqual(items[1]["status"], "Active, not recruiting")
+        self.assertEqual((items[1]["start"], items[1]["startEstimated"]), ("", False))
+        self.assertEqual((items[1]["enrollment"], items[1]["sponsor"], items[1]["summary"]), (0, "", ""))
+        # Nothing but a placebo and a routine procedure: the procedure is still better than nothing.
+        self.assertEqual(items[1]["tests"], ["Questionnaire Administration"])
+
+    def test_shorten(self):
+        self.assertEqual(ud.shorten("Short enough.", 20), "Short enough.")
+        text = "The first sentence is here. The second one, e.g. Dr. Smith's, is longer than the limit allows."
+        self.assertEqual(ud.shorten(text, 40), "The first sentence is here.")
+        # "e.g." and "Dr." do not end a sentence; without a late enough sentence end, cut at a word.
+        self.assertEqual(ud.shorten(text, 80), "The first sentence is here. The second one, e.g. Dr. Smith's, is longer than…")
+        self.assertEqual(ud.shorten(text, 45), "The first sentence is here. The second one…")
+        self.assertEqual(ud.shorten("x" * 50, 10), "x" * 9 + "…")
 
     def test_age_range(self):
         cases = {("18 Years", "75 Years"): "18 to 75 years", ("6 Months", "21 Years"): "6 months to 21 years",
@@ -244,28 +294,102 @@ class ApiParsingTests(unittest.TestCase):
         for (low, high), expected in cases.items():
             self.assertEqual(ud.age_range(low, high), expected, (low, high))
 
-    def test_fetch_trials_only_requests_interventional_studies(self):
-        with mock.patch.object(ud, "get_json", return_value={"studies": []}) as get:
-            ud.fetch_trials("lung cancer")
+    def test_fetch_trials_requests_each_group_of_interventional_studies(self):
+        today = dt.date(2026, 10, 14)
+        interventional = "AREA[StudyType]INTERVENTIONAL"
+        expected = {
+            "new": ("NOT_YET_RECRUITING,RECRUITING,ENROLLING_BY_INVITATION", "StudyFirstPostDate:desc",
+                    interventional + " AND AREA[StudyFirstPostDate]RANGE[2026-09-14,MAX]"),
+            "recruiting": ("RECRUITING", "LastUpdatePostDate:desc", interventional),
+            "ongoing": ("ACTIVE_NOT_RECRUITING", "LastUpdatePostDate:desc", interventional),
+        }
+        for group, (statuses, order, advanced) in expected.items():
+            with mock.patch.object(ud, "get_json", return_value={"studies": [], "totalCount": 42}) as get, \
+                    mock.patch.object(ud.time, "sleep"):
+                self.assertEqual(ud.fetch_trials("lung cancer", group, today), ([], 42))
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(get.call_args[0][0]).query)
+            self.assertEqual((query["filter.overallStatus"], query["sort"], query["filter.advanced"]),
+                             ([statuses], [order], [advanced]), group)
+            self.assertEqual((query["query.cond"], query["countTotal"], query["markupFormat"]),
+                             (["lung cancer"], ["true"], ["legacy"]))
+        with mock.patch.object(ud, "get_json", return_value={"studies": []}), \
+                mock.patch.object(ud.time, "sleep"):
+            self.assertEqual(ud.fetch_trials("lung cancer"), ([], None))  # no total reported
+
+    def test_count_trials_only_asks_for_the_total(self):
+        with mock.patch.object(ud, "get_json", return_value={"studies": [{}], "totalCount": 9000}) as get, \
+                mock.patch.object(ud.time, "sleep"):
+            self.assertEqual(ud.count_trials("cancer", "ongoing", dt.date(2026, 10, 14)), 9000)
         query = urllib.parse.parse_qs(urllib.parse.urlparse(get.call_args[0][0]).query)
-        self.assertEqual(query["filter.advanced"], ["AREA[StudyType]INTERVENTIONAL"])
-        self.assertEqual(query["filter.overallStatus"], ["RECRUITING"])
+        self.assertEqual((query["pageSize"], query["fields"], query["countTotal"]), (["1"], ["NCTId"], ["true"]))
+
+    def test_trials_requests_are_spaced_out(self):
+        with mock.patch.object(ud, "_last_trials_request", 0.0), \
+                mock.patch.object(ud, "get_json", return_value={}), \
+                mock.patch.object(ud.time, "monotonic", side_effect=[100.0, 100.2, 100.5, 101.6]), \
+                mock.patch.object(ud.time, "sleep") as sleep:
+            ud.get_trials_json({"query.cond": "a"})
+            ud.get_trials_json({"query.cond": "b"})
+        # The second request waits until TRIALS_REQUEST_GAP seconds after the first one finished.
+        sleep.assert_called_once()
+        self.assertAlmostEqual(sleep.call_args[0][0], ud.TRIALS_REQUEST_GAP - 0.3)
 
 
 class BuildTests(unittest.TestCase):
     def test_build_keeps_previous_data_when_sources_fail(self):
-        previous = {"byType": {"breast": {"research": [{"title": "old"}], "trials": []}},
+        fresh, stale = {"title": "new", "posted": "2026-10-01"}, {"title": "no longer new", "posted": "2026-08-01"}
+        previous = {"byType": {"breast": {"research": [{"title": "old"}], "trials": [],
+                                          "newTrials": [fresh, stale], "ongoingTrials": [{"title": "ongoing"}],
+                                          "trialTotals": {"new": 2, "recruiting": 50, "ongoing": 20}}},
+                    "newTrialsSince": "2026-09-07",
+                    "trialTotals": {"new": 900, "recruiting": 9000, "ongoing": 5000},
                     "news": [{"title": "old news"}], "sources": {"news": ["X"]}}
         boom = mock.Mock(side_effect=RuntimeError("offline"))
         with mock.patch.object(ud, "fetch_pubmed", boom), \
                 mock.patch.object(ud, "fetch_trials", boom), \
+                mock.patch.object(ud, "count_trials", boom), \
                 mock.patch.object(ud, "http_get", boom), \
                 mock.patch.object(ud.time, "sleep"):
             data, errors = ud.build(CANCERS, previous, NOW)
-        self.assertEqual(data["byType"]["breast"]["research"], [{"title": "old"}])
+        breast = data["byType"]["breast"]
+        self.assertEqual(breast["research"], [{"title": "old"}])
+        # New studies are retained only while still new; their previous total describes the old cutoff.
+        self.assertEqual((breast["newTrials"], breast["ongoingTrials"]), ([fresh], [{"title": "ongoing"}]))
+        self.assertEqual(breast["trialTotals"], {"new": None, "recruiting": 50, "ongoing": 20})
+        self.assertEqual(data["byType"]["lung"]["trialTotals"], {"new": None, "recruiting": None, "ongoing": None})
+        self.assertEqual(data["trialTotals"], {"new": None, "recruiting": 9000, "ongoing": 5000})
+        self.assertEqual(data["newTrialsSince"], "2026-09-14")
         self.assertEqual(data["news"], [{"title": "old news"}])
-        self.assertTrue(errors)
+        self.assertIn("ongoingTrials/breast: offline", errors)
+        self.assertIn("trialTotals/new: offline", errors)
         self.assertEqual(set(data["byType"]), {c["id"] for c in CANCERS})
+
+    def test_build_lists_new_recruiting_and_ongoing_trials_with_totals(self):
+        first, query = CANCERS[0]["id"], CANCERS[0].get("query", CANCERS[0]["name"])
+
+        def fetch(q, group, today):
+            if q == query and group == "ongoing":
+                raise RuntimeError("GET request failed after 3 attempts (HTTP 400)")
+            return [{"title": group}], {"new": 3, "recruiting": 40, "ongoing": 25}[group]
+
+        totals = {"new": 900, "recruiting": 9000, "ongoing": 5000}
+        previous = {"byType": {first: {"ongoingTrials": [{"title": "kept"}], "trialTotals": {"ongoing": 24}}}}
+        with mock.patch.object(ud, "fetch_pubmed", return_value=[]), \
+                mock.patch.object(ud, "fetch_trials", side_effect=fetch) as fetch_trials, \
+                mock.patch.object(ud, "count_trials", side_effect=lambda q, group, today: totals[group]) as count, \
+                mock.patch.object(ud, "fetch_news", return_value=([], [], [])), \
+                mock.patch.object(ud.time, "sleep"):
+            data, errors = ud.build(CANCERS, previous, NOW)
+        self.assertEqual(data["byType"][first], {
+            "research": [], "newTrials": [{"title": "new"}], "trials": [{"title": "recruiting"}],
+            "ongoingTrials": [{"title": "kept"}], "trialTotals": {"new": 3, "recruiting": 40, "ongoing": 24}})
+        self.assertEqual(data["byType"][CANCERS[1]["id"]]["ongoingTrials"], [{"title": "ongoing"}])
+        self.assertEqual(errors, [f"ongoingTrials/{first}: GET request failed after 3 attempts (HTTP 400)"])
+        self.assertEqual(fetch_trials.call_args_list[:3],
+                         [mock.call(query, group, NOW.date()) for group in ("new", "recruiting", "ongoing")])
+        self.assertEqual(count.call_args_list,
+                         [mock.call("cancer", group, NOW.date()) for group in ("new", "recruiting", "ongoing")])
+        self.assertEqual((data["trialTotals"], data["newTrialsSince"]), (totals, "2026-09-14"))
 
     def test_failed_feed_keeps_its_recent_stories_from_last_run(self):
         recent = (NOW - dt.timedelta(days=3)).isoformat()
@@ -280,7 +404,8 @@ class BuildTests(unittest.TestCase):
         with mock.patch.object(ud, "NEWS_FEEDS", feeds), \
                 mock.patch.object(ud, "http_get", side_effect=[RSS, RuntimeError("offline")]), \
                 mock.patch.object(ud, "fetch_pubmed", return_value=[]), \
-                mock.patch.object(ud, "fetch_trials", return_value=[]), \
+                mock.patch.object(ud, "fetch_trials", return_value=([], 0)), \
+                mock.patch.object(ud, "count_trials", return_value=0), \
                 mock.patch.object(ud.time, "sleep"):
             data, errors = ud.build(CANCERS, previous, NOW)
         titles = [n["title"] for n in data["news"]]

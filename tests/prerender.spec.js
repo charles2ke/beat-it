@@ -18,7 +18,7 @@ test.describe("without JavaScript", () => {
   test("home page is fully rendered HTML with links to every cancer type", async ({ page }) => {
     await page.goto("./");
     await expect(page.locator("article[data-type]")).toHaveCount(CANCERS.length);
-    await page.getByRole("link", { name: "Lung cancer", exact: true }).click();
+    await page.locator("#types").getByRole("link", { name: "Lung cancer", exact: true }).click();
     await expect(page).toHaveURL(/\/beat-it\/type\/lung\/$/);
     await expect(page.getByRole("heading", { level: 1, name: "Lung cancer" })).toBeVisible();
   });
